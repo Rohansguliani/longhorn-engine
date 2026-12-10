@@ -144,6 +144,19 @@ func RemoveDevice(dev string) error {
 	return nil
 }
 
+// SyncDir flushes prior creations, renames, links, and removals in dir to storage.
+func SyncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	if err := d.Sync(); err != nil {
+		_ = d.Close()
+		return fmt.Errorf("failed to sync directory %v: %w", dir, err)
+	}
+	return d.Close()
+}
+
 func removeAsync(path string, done chan<- error) {
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		logrus.WithError(err).Errorf("Unable to remove: %v", path)

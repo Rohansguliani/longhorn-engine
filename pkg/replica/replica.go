@@ -420,7 +420,7 @@ func (r *Replica) hardlinkDisk(target, source string) error {
 	if err := os.Link(r.diskPath(source), r.diskPath(target)); err != nil {
 		return fmt.Errorf("failed to hard link %s to %s", source, target)
 	}
-	return nil
+	return util.SyncDir(r.dir)
 }
 
 func (r *Replica) ReplaceDisk(target, source string) error {
@@ -729,14 +729,25 @@ func (r *Replica) encodeToFile(obj interface{}, file string) (rollbackFunc func(
 	}
 
 	if err := json.NewEncoder(f).Encode(&obj); err != nil {
+		_ = f.Close()
 		return rollbackFunc, err
+	}
+
+	// Sync contents before renaming and the parent directory afterward so a power
+	// loss cannot leave the target metadata file zero-length.
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return rollbackFunc, errors.Wrapf(err, "failed to sync the tmp file for file %v", r.diskPath(file))
 	}
 
 	if err := f.Close(); err != nil {
 		return rollbackFunc, err
 	}
 
-	return rollbackFunc, os.Rename(r.diskPath(tmpFileName), r.diskPath(file))
+	if err := os.Rename(r.diskPath(tmpFileName), r.diskPath(file)); err != nil {
+		return rollbackFunc, err
+	}
+	return rollbackFunc, util.SyncDir(filepath.Dir(r.diskPath(file)))
 }
 
 func (r *Replica) nextFile(parsePattern *regexp.Regexp, pattern, parent string) (string, error) {
@@ -798,6 +809,9 @@ func (r *Replica) createNewHead(oldHead, parent, created string, size int64) (f 
 
 	if err := syscall.Truncate(r.diskPath(newHeadName), size); err != nil {
 		return nil, disk{}, rollbackFunc, err
+	}
+	if err := syscall.Fsync(int(f.Fd())); err != nil {
+		return nil, disk{}, rollbackFunc, errors.Wrapf(err, "failed to sync new head %v", newHeadName)
 	}
 
 	newDisk = disk{
@@ -863,7 +877,10 @@ func (r *Replica) linkDisk(oldName, newName string) (rollbackFunc func() error, 
 	// Typically, this function links an old volume head to a new snapshot. And the volume head does not contain a checksum file.
 	// Hence there is no need to link the checksum file here.
 
-	return rollbackFunc, os.Link(r.diskPath(oldName+diskutil.DiskMetadataSuffix), r.diskPath(newName+diskutil.DiskMetadataSuffix))
+	if err := os.Link(r.diskPath(oldName+diskutil.DiskMetadataSuffix), r.diskPath(newName+diskutil.DiskMetadataSuffix)); err != nil {
+		return rollbackFunc, err
+	}
+	return rollbackFunc, util.SyncDir(r.dir)
 }
 
 func (r *Replica) markDiskAsRemoved(name string) error {
@@ -904,6 +921,10 @@ func (r *Replica) rmDisk(name string) error {
 	if err := os.RemoveAll(diskChecksumPath); err != nil {
 		lastErr = err
 		logrus.WithError(lastErr).Errorf("Failed to remove disk checksum file %v", diskChecksumPath)
+	}
+	if err := util.SyncDir(filepath.Dir(diskPath)); err != nil {
+		lastErr = err
+		logrus.WithError(lastErr).Errorf("Failed to sync directory after removing disk %v", name)
 	}
 	return lastErr
 }

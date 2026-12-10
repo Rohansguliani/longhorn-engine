@@ -334,6 +334,9 @@ func (*SyncAgentServer) FileRemove(ctx context.Context, req *enginerpc.FileRemov
 		logrus.Infof("Error running %s %v: %v", "rm", req.FileName, err)
 		return nil, err
 	}
+	if err := util.SyncDir(filepath.Dir(req.FileName)); err != nil {
+		return nil, err
+	}
 
 	logrus.Infof("Done running %s %v", "rm", req.FileName)
 	return &emptypb.Empty{}, nil
@@ -344,6 +347,9 @@ func (*SyncAgentServer) FileRename(ctx context.Context, req *enginerpc.FileRenam
 
 	if err := os.Rename(req.OldFileName, req.NewFileName); err != nil {
 		logrus.Infof("Error running %s from %v to %v: %v", "rename", req.OldFileName, req.NewFileName, err)
+		return nil, err
+	}
+	if err := util.SyncDir(filepath.Dir(req.NewFileName)); err != nil {
 		return nil, err
 	}
 

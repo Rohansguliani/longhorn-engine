@@ -11,6 +11,8 @@ import (
 	"github.com/cockroachdb/errors"
 
 	"github.com/longhorn/sparse-tools/sparse"
+
+	"github.com/longhorn/longhorn-engine/pkg/util"
 )
 
 const (
@@ -77,6 +79,12 @@ func (r *Replica) initRevisionCounter(ctx context.Context) error {
 			return err
 		}
 		if err := r.writeRevisionCounter(0); err != nil {
+			return err
+		}
+		if err := r.revisionFile.Sync(); err != nil {
+			return err
+		}
+		if err := util.SyncDir(r.dir); err != nil {
 			return err
 		}
 	} else if err := r.openRevisionFile(false); err != nil {
