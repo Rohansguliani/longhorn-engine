@@ -75,6 +75,10 @@ func (t *Tgt) Startup(rwu types.ReaderWriterUnmapperAt) error {
 		return err
 	}
 
+	if sc, ok := rwu.(types.SyncCapable); ok {
+		t.dev.SetWriteCacheSync(sc.SupportsSync())
+	}
+
 	if err := t.dev.Start(); err != nil {
 		return err
 	}

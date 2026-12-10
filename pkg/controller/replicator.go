@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/sirupsen/logrus"
 
@@ -22,9 +23,12 @@ type replicator struct {
 	writerIndex       map[int]string
 	readerIndex       map[int]string
 	unmapperIndex     map[int]string
+	syncerIndex       map[int]string
 	readers           []io.ReaderAt
 	writer            io.WriterAt
 	unmapper          types.UnmapperAt
+	syncer            types.Syncer
+	supportsSync      atomic.Bool
 	next              int
 }
 
@@ -175,12 +179,40 @@ func (r *replicator) UnmapAt(length uint32, off int64) (int, error) {
 	return n, err
 }
 
+func (r *replicator) Sync() error {
+	if !r.backendsAvailable {
+		return ErrNoBackend
+	}
+
+	err := r.syncer.Sync()
+	if err != nil {
+		errs := map[string]error{
+			r.syncerIndex[0]: err,
+		}
+		if mErr, ok := err.(*MultiSyncerError); ok {
+			errs = map[string]error{}
+			for index, e := range mErr.Errors {
+				if e != nil {
+					errs[r.syncerIndex[index]] = e
+				}
+			}
+		}
+		return &BackendError{Errors: errs}
+	}
+	return nil
+}
+
+func (r *replicator) SupportsSync() bool {
+	return r.supportsSync.Load()
+}
+
 func (r *replicator) buildReaderWriterUnmappers() {
 	r.reset(false)
 
 	readers := []io.ReaderAt{}
 	writers := []io.WriterAt{}
 	unmappers := []types.UnmapperAt{}
+	syncers := []types.Syncer{}
 
 	for address, b := range r.backends {
 		if b.mode != types.ERR {
@@ -188,6 +220,8 @@ func (r *replicator) buildReaderWriterUnmappers() {
 			writers = append(writers, b.backend)
 			r.unmapperIndex[len(unmappers)] = address
 			unmappers = append(unmappers, b.backend)
+			r.syncerIndex[len(syncers)] = address
+			syncers = append(syncers, b.backend)
 		}
 		if b.mode == types.RW {
 			r.readerIndex[len(readers)] = address
@@ -201,11 +235,28 @@ func (r *replicator) buildReaderWriterUnmappers() {
 	r.unmapper = &MultiUnmapperAt{
 		unmappers: unmappers,
 	}
+	r.syncer = &MultiSyncer{
+		syncers: syncers,
+	}
 	r.readers = readers
 
 	if len(r.readers) > 0 {
 		r.backendsAvailable = true
 	}
+
+	allSync := r.backendsAvailable
+	if allSync {
+		for _, b := range r.backends {
+			if b.mode == types.ERR {
+				continue
+			}
+			if b.backend == nil || !b.backend.SupportsSync() {
+				allSync = false
+				break
+			}
+		}
+	}
+	r.supportsSync.Store(allSync)
 }
 
 func (r *replicator) SetMode(address string, mode types.Mode) {
@@ -345,11 +396,14 @@ func (r *replicator) Close() error {
 
 func (r *replicator) reset(full bool) {
 	r.backendsAvailable = false
+	r.supportsSync.Store(false)
 	r.writer = nil
 	r.unmapper = nil
+	r.syncer = nil
 	r.writerIndex = map[int]string{}
 	r.readerIndex = map[int]string{}
 	r.unmapperIndex = map[int]string{}
+	r.syncerIndex = map[int]string{}
 
 	if full {
 		r.backends = nil

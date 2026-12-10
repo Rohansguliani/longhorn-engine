@@ -68,6 +68,8 @@ type Replica struct {
 
 	snapshotMaxCount int
 	snapshotMaxSize  int64
+
+	syncCount atomic.Uint64
 }
 
 type Info struct {
@@ -695,6 +697,9 @@ func (r *Replica) closeWithoutWritingMetaData() {
 }
 
 func (r *Replica) close() error {
+	if n := r.syncCount.Load(); n > 0 {
+		logrus.Infof("Closing replica %s after %d Sync calls", r.dir, n)
+	}
 	r.closeWithoutWritingMetaData()
 	return r.writeVolumeMetaData(false, r.info.Rebuilding)
 }
@@ -1440,6 +1445,28 @@ func (r *Replica) UnmapAt(length uint32, offset int64) (n int, err error) {
 	}
 
 	return unmappedSize, err
+}
+
+func (r *Replica) Sync() error {
+	if r.readOnly {
+		return nil
+	}
+
+	r.RLock()
+	err := r.volume.Sync()
+	if err == nil && !r.revisionCounterDisabled && r.revisionFile != nil {
+		err = r.revisionFile.Sync()
+	}
+	head := r.info.Head
+	r.RUnlock()
+	if err != nil {
+		return err
+	}
+
+	if r.syncCount.Add(1) == 1 {
+		logrus.Infof("Replica %s executed first Sync on %s", r.dir, head)
+	}
+	return nil
 }
 
 func (r *Replica) ListDisks() map[string]DiskInfo {

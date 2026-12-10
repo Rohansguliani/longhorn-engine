@@ -355,6 +355,16 @@ func (s *Server) UnmapAt(length uint32, off int64) (int, error) {
 	return s.r.UnmapAt(length, off)
 }
 
+func (s *Server) Sync() error {
+	s.RLock()
+	defer s.RUnlock()
+
+	if s.r == nil {
+		return fmt.Errorf("replica no longer exist")
+	}
+	return s.r.Sync()
+}
+
 func (s *Server) SetRevisionCounter(counter int64) error {
 	s.Lock()
 	defer s.Unlock()

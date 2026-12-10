@@ -890,8 +890,9 @@ func (f *removalTestFrontend) State() types.State { return f.state }
 
 type removalTestBackend struct{ types.Backend }
 
-func (b *removalTestBackend) StopMonitoring() {}
-func (b *removalTestBackend) Close() error    { return nil }
+func (b *removalTestBackend) StopMonitoring()    {}
+func (b *removalTestBackend) Close() error       { return nil }
+func (b *removalTestBackend) SupportsSync() bool { return false }
 
 func (s *TestSuite) TestRemoveLastReplicaWaitsForFrontendStartup(c *C) {
 	for _, state := range []types.State{types.StateUp, types.StateDown} {
@@ -935,6 +936,7 @@ func (b *startupTestBackend) GetMonitorChannel() types.MonitorChannel     { retu
 func (b *startupTestBackend) GetUnmapMarkSnapChainRemoved() (bool, error) { return false, nil }
 func (b *startupTestBackend) IsRevisionCounterDisabled() (bool, error)    { return true, nil }
 func (b *startupTestBackend) ReadAt(p []byte, _ int64) (int, error)       { return len(p), nil }
+func (b *startupTestBackend) SupportsSync() bool                          { return false }
 func (b *startupTestBackend) Close() error {
 	b.closed = true
 	return nil

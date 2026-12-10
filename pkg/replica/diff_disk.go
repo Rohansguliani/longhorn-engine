@@ -169,6 +169,17 @@ func (d *diffDisk) fullWriteAt(buf []byte, offset int64) (int, error) {
 	return c, err
 }
 
+func (d *diffDisk) Sync() error {
+	if len(d.files) <= 1 {
+		return nil
+	}
+	target := d.files[len(d.files)-1]
+	if target == nil {
+		return nil
+	}
+	return target.Sync()
+}
+
 func (d *diffDisk) ReadAt(buf []byte, offset int64) (int, error) {
 	startOffset := offset % d.sectorSize
 	startCut := d.sectorSize - startOffset

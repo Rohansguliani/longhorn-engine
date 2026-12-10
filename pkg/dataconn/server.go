@@ -53,6 +53,8 @@ func (s *Server) readFromWire(ret chan<- error) {
 		go s.handleUnmap(msg)
 	case TypePing:
 		go s.handlePing(msg)
+	case TypeSync:
+		go s.handleSync(msg)
 	}
 	ret <- nil
 }
@@ -97,13 +99,24 @@ func (s *Server) handleUnmap(msg *Message) {
 
 func (s *Server) handlePing(msg *Message) {
 	err := s.data.PingResponse()
+	caps := 0
+	if err == nil {
+		if sc, ok := s.data.(types.SyncCapable); !ok || sc.SupportsSync() {
+			caps = int(CapSync)
+		}
+	}
+	s.pushResponse(caps, msg, err)
+}
+
+func (s *Server) handleSync(msg *Message) {
+	err := s.data.Sync()
 	s.pushResponse(0, msg, err)
 }
 
 func (s *Server) pushResponse(count int, msg *Message, err error) {
 	msg.MagicVersion = MagicVersion
 	msg.Size = uint32(len(msg.Data))
-	if msg.Type == TypeWrite || msg.Type == TypeUnmap {
+	if msg.Type == TypeWrite || msg.Type == TypeUnmap || msg.Type == TypeSync || msg.Type == TypePing {
 		msg.Data = nil
 		msg.Size = uint32(count)
 	}

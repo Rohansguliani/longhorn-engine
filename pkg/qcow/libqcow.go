@@ -64,6 +64,10 @@ func (q *Qcow) UnmapAt(length uint32, off int64) (int, error) {
 	return 0, errors.New("unsupported operation")
 }
 
+func (q *Qcow) Sync() error {
+	return nil
+}
+
 func (q *Qcow) Close() error {
 	var qErr *C.libqcow_error_t
 	if C.libqcow_file_close(q.file, &qErr) != 1 {

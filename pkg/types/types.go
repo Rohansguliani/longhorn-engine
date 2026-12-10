@@ -75,10 +75,19 @@ type ReaderWriterUnmapperAt interface {
 	io.ReaderAt
 	io.WriterAt
 	UnmapperAt
+	Syncer
 }
 
 type UnmapperAt interface {
 	UnmapAt(length uint32, off int64) (n int, err error)
+}
+
+type Syncer interface {
+	Sync() error
+}
+
+type SyncCapable interface {
+	SupportsSync() bool
 }
 
 type DiffDisk interface {
@@ -92,6 +101,7 @@ type MonitorChannel chan error
 
 type Backend interface {
 	ReaderWriterUnmapperAt
+	SyncCapable
 	io.Closer
 	Snapshot(name string, userCreated bool, created string, labels map[string]string) error
 	Expand(size int64) error

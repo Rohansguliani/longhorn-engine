@@ -25,6 +25,10 @@ func (f *Wrapper) UnmapAt(length uint32, off int64) (int, error) {
 	return 0, nil
 }
 
+func (f *Wrapper) SupportsSync() bool {
+	return true
+}
+
 func (f *Wrapper) Close() error {
 	logrus.Infof("Closing: %s", f.Name())
 	return f.File.Close()

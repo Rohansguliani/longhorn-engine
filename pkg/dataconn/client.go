@@ -2,8 +2,10 @@ package dataconn
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"sync/atomic"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -28,6 +30,7 @@ type Client struct {
 	messages       map[uint32]*Message
 	wires          []*Wire
 	peerAddr       string
+	peerCaps       atomic.Uint32
 	sharedTimeouts types.SharedTimeouts
 }
 
@@ -82,7 +85,26 @@ func (c *Client) ReadAt(buf []byte, offset int64) (int, error) {
 
 // Ping replica client
 func (c *Client) Ping() error {
-	_, err := c.operation(TypePing, nil, 0, 0)
+	caps, err := c.operation(TypePing, nil, 0, 0)
+	if err == nil {
+		c.peerCaps.Store(uint32(caps))
+	}
+	return err
+}
+
+// SupportsSync reports whether the peer advertised CapSync in its Ping response.
+func (c *Client) SupportsSync() bool {
+	return c.peerCaps.Load()&CapSync != 0
+}
+
+// Sync flushes pending writes on the replica. Refuses to send TypeSync to an older
+// peer that did not advertise CapSync (which would silently drop the unknown message
+// type and hang until R/W timeout).
+func (c *Client) Sync() error {
+	if !c.SupportsSync() {
+		return fmt.Errorf("replica %s does not support Sync", c.peerAddr)
+	}
+	_, err := c.operation(TypeSync, nil, 0, 0)
 	return err
 }
 
@@ -190,7 +212,7 @@ func (c *Client) loop() {
 				continue
 			}
 
-			if req.Type == TypeRead || req.Type == TypeWrite || req.Type == TypeUnmap {
+			if req.Type == TypeRead || req.Type == TypeWrite || req.Type == TypeUnmap || req.Type == TypeSync {
 				if ioInflight == 0 {
 					// If nothing is in-flight, we should get a fresh timeout.
 					timeOfLastActivity = time.Now()
@@ -211,7 +233,7 @@ func (c *Client) loop() {
 				continue
 			}
 
-			if req.Type == TypeRead || req.Type == TypeWrite || req.Type == TypeUnmap {
+			if req.Type == TypeRead || req.Type == TypeWrite || req.Type == TypeUnmap || req.Type == TypeSync {
 				ioInflight--
 				timeOfLastActivity = time.Now()
 			}
@@ -255,6 +277,8 @@ func (c *Client) handleRequest(req *Message) {
 		req.ID = journal.InsertPendingOp(time.Now(), c.TargetID(), seq, journal.OpUnmap, int(req.Offset), int(req.Size))
 	case TypePing:
 		req.ID = journal.InsertPendingOp(time.Now(), c.TargetID(), seq, journal.OpPing, 0, 0)
+	case TypeSync:
+		req.ID = journal.InsertPendingOp(time.Now(), c.TargetID(), seq, journal.OpSync, 0, 0)
 	}
 
 	req.MagicVersion = MagicVersion

@@ -12,6 +12,7 @@ const (
 	TypePing
 	TypeUnmap
 	TypeENOSPC
+	TypeSync
 
 	messageSize     = (32 + 32 + 32 + 64) / 8 //TODO: unused?
 	readBufferSize  = 8096
@@ -20,6 +21,7 @@ const (
 
 const (
 	MagicVersion = uint16(0x1b01) // LongHorn01
+	CapSync      = uint32(1)
 )
 
 type Message struct {

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cockroachdb/errors"
@@ -80,6 +81,9 @@ type Controller struct {
 	lastExpansionError string
 
 	fileSyncHTTPClientTimeout int
+
+	writeCacheSyncEnabled bool
+	syncCount             atomic.Uint64
 }
 
 const (
@@ -495,6 +499,10 @@ func (c *Controller) addReplicaNoLock(newBackend types.Backend, address string, 
 		return err
 	}
 
+	if mode != types.ERR && c.writeCacheSyncEnabled && newBackend != nil && !newBackend.SupportsSync() {
+		return fmt.Errorf("cannot add replica %v without Sync support to volume with write-back cache enabled", address)
+	}
+
 	if snapshot && mode != types.ERR {
 		uuid := lhutils.UUID()
 		created := util.Now()
@@ -616,6 +624,12 @@ func (c *Controller) startFrontend() error {
 				return errors.Wrap(err, "failed to upgrade frontend")
 			}
 			return nil
+		}
+		c.writeCacheSyncEnabled = c.backend.SupportsSync()
+		if c.writeCacheSyncEnabled {
+			log.Info("All active replicas support Sync; requesting write-back cache (WCE=1) on frontend")
+		} else {
+			log.Warn("One or more replicas do not support Sync; keeping write cache disabled (WCE=0)")
 		}
 		if err := c.frontend.Init(c.VolumeName, c.size, c.sectorSize); err != nil {
 			log.WithError(err).Error("Failed to init frontend")
@@ -1310,6 +1324,78 @@ func (c *Controller) UnmapAt(length uint32, off int64) (int, error) {
 	// c.recordMetrics(false, length, time.Since(startTime))
 
 	return n, nil
+}
+
+func (c *Controller) SupportsSync() bool {
+	if c.backend == nil {
+		return false
+	}
+	return c.backend.SupportsSync()
+}
+
+func (c *Controller) Sync() error {
+	c.RLock()
+	err := c.backend.Sync()
+	c.RUnlock()
+	if err != nil {
+		return c.handleSyncError(err)
+	}
+	if c.syncCount.Add(1) == 1 {
+		logrus.WithField("volume", c.VolumeName).Info("Controller executed first Sync across replicas")
+	}
+	return nil
+}
+
+// handleSyncError marks every replica that failed Sync as ERR. If any RW replica
+// failed Sync (or no RW replica remains), it returns an error so a failed flush is
+// never reported as success to the host.
+func (c *Controller) handleSyncError(err error) error {
+	c.Lock()
+	defer c.Unlock()
+
+	log := logrus.WithField("volume", c.VolumeName)
+	bErr, ok := err.(*BackendError)
+	if !ok || len(bErr.Errors) == 0 {
+		log.WithError(err).Error("Sync error")
+		return err
+	}
+
+	rwModeByAddr := make(map[string]types.Mode, len(c.replicas))
+	for _, r := range c.replicas {
+		rwModeByAddr[r.Address] = r.Mode
+	}
+
+	rwFailed := false
+	allFailedNoSpace := true
+	for address, replicaErr := range bErr.Errors {
+		if rwModeByAddr[address] == types.RW {
+			rwFailed = true
+		}
+		if !strings.Contains(replicaErr.Error(), types.ErrorStringNoSpaceLeftOnDevice) {
+			allFailedNoSpace = false
+		}
+		log.WithError(replicaErr).Errorf("Setting replica %s to ERR after Sync failure", address)
+		c.setReplicaModeNoLock(address, types.ERR)
+	}
+
+	hasHealthyRW := false
+	for _, r := range c.replicas {
+		if r.Mode == types.RW {
+			hasHealthyRW = true
+			break
+		}
+	}
+
+	if !rwFailed && hasHealthyRW {
+		log.WithError(err).Warn("Ignoring WO replica Sync failure because all RW replicas flushed")
+		return nil
+	}
+
+	if allFailedNoSpace {
+		return types.ErrNoSpaceLeftOnDevice
+	}
+	log.WithError(err).Error("Returning Sync error after RW replica flush failure")
+	return err
 }
 
 func isSnapshotDiskExist(err error) bool {

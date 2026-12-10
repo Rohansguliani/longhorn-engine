@@ -176,6 +176,17 @@ func (d DataProcessorWrapper) UnmapAt(length uint32, off int64) (n int, err erro
 	return d.rwu.UnmapAt(length, off)
 }
 
+func (d DataProcessorWrapper) Sync() error {
+	return d.rwu.Sync()
+}
+
+func (d DataProcessorWrapper) SupportsSync() bool {
+	if sc, ok := d.rwu.(types.SyncCapable); ok {
+		return sc.SupportsSync()
+	}
+	return true
+}
+
 func (d DataProcessorWrapper) PingResponse() error {
 	return nil
 }

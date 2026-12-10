@@ -55,6 +55,13 @@ type Remote struct {
 	volumeName        string
 }
 
+func (r *Remote) SupportsSync() bool {
+	if dataconnClient, ok := r.ReaderWriterUnmapperAt.(*dataconn.Client); ok {
+		return dataconnClient.SupportsSync()
+	}
+	return false
+}
+
 func (r *Remote) Close() error {
 	logrus.Infof("Closing: %s", r.name)
 
@@ -547,6 +554,13 @@ func (rf *Factory) Create(volumeName, address string, dataServerProtocol types.D
 	if err := r.open(isUpgrade, expectedBackendSize); err != nil {
 		dataConnClient.Close()
 		return nil, err
+	}
+
+	// Probe peer capabilities (including CapSync) before returning to the controller,
+	// so startFrontend knows whether all replicas support Sync before advertising WCE=1.
+	if err := dataConnClient.Ping(); err != nil {
+		dataConnClient.Close()
+		return nil, errors.Wrapf(err, "failed initial ping to replica %v", address)
 	}
 
 	go r.monitorPing(dataConnClient)
